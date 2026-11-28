@@ -2,8 +2,6 @@ debug: false
 name: LePresidente/authelia-logs
 filter: "evt.Parsed.program == 'authelia'"
 description: "Parse Authelia logs"
-pattern_syntax:
-  AUTHELIA_USER: '%{EMAILADDRESS}|%{USERNAME}'
 nodes:
   ## Main parsing section either it key value pairs or JSON
   - filter: TrimSpace(evt.Parsed.message) not startsWith "{" && ParseKV(evt.Parsed.message, evt.Unmarshaled, "authelia") in ["", nil]
@@ -16,15 +14,26 @@ nodes:
         value: JSON
 
   ## Detect msg contans authentication attempt to parse out user info
-  - grok:
-      pattern: "%{WORD:auth_status} (1FA|Duo|TOTP|U2F) authentication attempt (made )?by user '%{AUTHELIA_USER:user}'" 
+  ## An unknown username is logged twice by recent Authelia versions, as "Unsuccessful 1FA authentication attempt by user ''"
+  ## and as the "getting details" error below, so only the second one counts
+  - filter: evt.Unmarshaled.authelia.msg != "Unsuccessful 1FA authentication attempt by user ''"
+    grok:
+      pattern: "%{WORD:auth_status} %{WORD} authentication attempt (made )?by user '%{DATA:user}'"
       expression: evt.Unmarshaled.authelia.msg
     statics:
       - meta: log_type
         expression: 'evt.Parsed.auth_status == "Unsuccessful" ? "auth_failed" : "auth_success"'
 
   - grok:
-      pattern: "Error .* getting details for user with username input '%{AUTHELIA_USER:user}'.*" 
+      pattern: "Error .* getting details for user with username input '%{DATA:user}' which.*"
+      expression: evt.Unmarshaled.authelia.msg
+    statics:
+      - meta: log_type
+        value: auth_failed
+
+  ## A request without a username never reaches the user lookup, only the body validation
+  - grok:
+      pattern: "^Failed to parse %{WORD:auth_type} request body$"
       expression: evt.Unmarshaled.authelia.msg
     statics:
       - meta: log_type
